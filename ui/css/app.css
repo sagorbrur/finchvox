@@ -37,6 +37,15 @@
     --span-turn: #10b981;
     --span-default: #6b7280;
 
+    /* LiveKit-specific span colors */
+    --span-agent_session: #10b981;
+    --span-agent_speaking: #a855f7;
+    --span-user_speaking: #f97316;
+    --span-llm_node: #ec4899;
+    --span-stt_node: #f97316;
+    --span-tts_node: #a855f7;
+    --span-function_tool: #3b82f6;
+
     --waterfall-row-height: 32px;
     --gutter-indent-size: 16px;
     --gutter-base-width: 32px;
@@ -441,6 +450,15 @@ a:hover, a:focus {
 .bar-llm { background: var(--span-llm); }
 .bar-tts { background: var(--span-tts); }
 .bar-turn { background: var(--span-turn); }
+
+/* LiveKit-specific span bar colors */
+.bar-agent_session { background: var(--span-agent_session); }
+.bar-agent_speaking { background: var(--span-agent_speaking); }
+.bar-user_speaking { background: var(--span-user_speaking); }
+.bar-llm_node { background: var(--span-llm_node); }
+.bar-stt_node { background: var(--span-stt_node); }
+.bar-tts_node { background: var(--span-tts_node); }
+.bar-function_tool { background: var(--span-function_tool); }
 
 .selected .timeline-bar {
     border: 1px solid white;

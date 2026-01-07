@@ -1,7 +1,7 @@
 [project]
 name = "finchvox"
 version = "0.0.2"
-description = "Voice AI observability dev tool for Pipecat"
+description = "Voice AI observability dev tool for Pipecat and LiveKit Agents"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.10"
@@ -24,9 +24,13 @@ dependencies = [
 finchvox = "finchvox.cli:main"
 
 [project.optional-dependencies]
+livekit = [
+    "livekit-agents>=1.0.0",
+]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
+    "pytest-asyncio>=0.23.0",
     "ruff>=0.14.10",
     "twine>=6.2.0",
 ]

@@ -54,9 +54,10 @@ function traceDetailApp() {
             await this.loadTraceData();
 
             // Start polling if trace appears to be active
-            const conversationSpan = this.spans.find(s => s.name === 'conversation');
-            const shouldPoll = !conversationSpan || // No conversation span yet - might be created later
-                               (conversationSpan && !conversationSpan.end_time_unix_nano); // Conversation exists but not ended
+            const rootSpanName = this.getRootSpanName();
+            const rootSpan = this.spans.find(s => s.name === rootSpanName);
+            const shouldPoll = !rootSpan || // No root span yet - might be created later
+                               (rootSpan && !rootSpan.end_time_unix_nano); // Root exists but not ended
 
             if (shouldPoll) {
                 this.startPolling();
@@ -101,6 +102,28 @@ function traceDetailApp() {
             } catch (error) {
                 console.error('Failed to load trace:', error);
             }
+        },
+
+        // Detect provider type from span names (pipecat vs livekit)
+        detectProvider() {
+            const spanNames = this.spans.map(s => s.name);
+            if (spanNames.some(name => ['agent_session', 'agent_speaking', 'user_speaking'].includes(name))) {
+                return 'livekit';
+            }
+            return 'pipecat';
+        },
+
+        // Get the root span name for the current provider
+        getRootSpanName() {
+            const provider = this.detectProvider();
+            return provider === 'livekit' ? 'agent_session' : 'conversation';
+        },
+
+        // Get turn-equivalent span name for the current provider
+        getTurnSpanName() {
+            const provider = this.detectProvider();
+            // For LiveKit, we consider agent_speaking and user_speaking as "turn-like" spans
+            return provider === 'livekit' ? ['agent_speaking', 'user_speaking'] : ['turn'];
         },
 
         buildWaterfallTree() {
@@ -158,15 +181,16 @@ function traceDetailApp() {
             rootSpans.sort((a, b) => a.startMs - b.startMs);
             rootSpans.forEach(span => traverse(span, 0));
 
-            // Step 5: Initialize expansion state (collapsed by default - only show conversation and turns)
+            // Step 5: Initialize expansion state (collapsed by default - only show root and children)
             // Only run this on first load, not on subsequent rebuilds
             if (!this.expansionInitialized) {
                 let addedExpansions = false;
+                const rootSpanName = this.getRootSpanName();
 
                 this.spans.forEach(span => {
-                    // Only expand conversation spans by default
-                    // This shows conversation and its children (turns), but not children of turns
-                    if (span.name === 'conversation') {
+                    // Only expand root spans by default (conversation for pipecat, agent_session for livekit)
+                    // This shows root and its children (turns), but not children of turns
+                    if (span.name === rootSpanName) {
                         const children = childrenMap[span.span_id_hex] || [];
                         if (children.length > 0 && !this.expandedSpanIds.has(span.span_id_hex)) {
                             this.expandedSpanIds.add(span.span_id_hex);
@@ -228,12 +252,13 @@ function traceDetailApp() {
 
         collapseAll() {
             // Collapse everything below turns (depth 2+)
-            // Only expand conversation to show turns, but don't expand turns
+            // Only expand root span to show turns, but don't expand turns
             this.expandedSpanIds.clear();
+            const rootSpanName = this.getRootSpanName();
 
-            // Find all conversation spans and expand them (this shows turns but not their children)
+            // Find all root spans and expand them (this shows turns but not their children)
             this.spans.forEach(span => {
-                if (span.name === 'conversation') {
+                if (span.name === rootSpanName) {
                     const children = this.spans.filter(s => s.parent_span_id_hex === span.span_id_hex);
                     if (children.length > 0) {
                         this.expandedSpanIds.add(span.span_id_hex);
@@ -1081,7 +1106,13 @@ function traceDetailApp() {
                 return [];
             }
 
-            // Find all turn spans
+            const provider = this.detectProvider();
+
+            if (provider === 'livekit') {
+                return this.getLiveKitTurnChunks();
+            }
+
+            // Pipecat: Find all turn spans
             const turnSpans = this.spans.filter(s => s.name === 'turn');
 
             // Map each turn to a chunk object with text and positioning
@@ -1115,6 +1146,47 @@ function traceDetailApp() {
                     wasInterrupted: this.wasInterrupted(turn)
                 };
             });
+        },
+
+        // LiveKit-specific turn chunk generation
+        getLiveKitTurnChunks() {
+            const chunks = [];
+
+            // For LiveKit, we pair user_speaking with agent_speaking spans
+            const userSpeakingSpans = this.spans.filter(s => s.name === 'user_speaking').sort((a, b) => a.startMs - b.startMs);
+            const agentSpeakingSpans = this.spans.filter(s => s.name === 'agent_speaking').sort((a, b) => a.startMs - b.startMs);
+
+            // Create chunks for each user_speaking span with its text
+            userSpeakingSpans.forEach((userSpan, index) => {
+                // Get transcript from attributes
+                const humanText = this.getAttribute(userSpan, 'transcript') ||
+                                  this.getAttribute(userSpan, 'text') || '';
+
+                // Find corresponding agent response (next agent_speaking after this user_speaking)
+                const agentSpan = agentSpeakingSpans.find(a => a.startMs >= userSpan.endMs);
+                const botText = agentSpan ? (this.getAttribute(agentSpan, 'text') ||
+                                             this.getAttribute(agentSpan, 'output') || '') : '';
+
+                // Use user span for positioning - create a combined span duration
+                const combinedSpan = {
+                    ...userSpan,
+                    endMs: agentSpan ? agentSpan.endMs : userSpan.endMs,
+                    durationMs: (agentSpan ? agentSpan.endMs : userSpan.endMs) - userSpan.startMs
+                };
+
+                const style = this.getTimelineBarStyle(combinedSpan);
+
+                chunks.push({
+                    span_id_hex: userSpan.span_id_hex,
+                    span: userSpan,
+                    humanText: humanText,
+                    botText: botText,
+                    style: style,
+                    wasInterrupted: this.getAttribute(userSpan, 'interrupted') === true
+                });
+            });
+
+            return chunks;
         },
 
         // Real-time polling methods
@@ -1162,10 +1234,11 @@ function traceDetailApp() {
                 const data = await response.json();
                 this.consecutiveErrors = 0;
 
-                // Check stopping condition 1: Conversation complete (if conversation span exists)
-                const conversationSpan = data.spans.find(s => s.name === 'conversation');
-                if (conversationSpan && conversationSpan.end_time_unix_nano) {
-                    console.log('Conversation complete, stopping polling');
+                // Check stopping condition 1: Root span complete (if root span exists)
+                const rootSpanName = this.getRootSpanName();
+                const rootSpan = data.spans.find(s => s.name === rootSpanName);
+                if (rootSpan && rootSpan.end_time_unix_nano) {
+                    console.log('Session complete, stopping polling');
                     this.stopPolling();
                     return;
                 }
